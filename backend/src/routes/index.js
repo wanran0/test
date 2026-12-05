@@ -6,10 +6,12 @@ import {
   requireInput,
   requireAdmin,
   requireDormHead,
+  requireExpenseEditor,
 } from '../middleware/auth.js';
 import * as auth from '../controllers/authController.js';
 import * as member from '../controllers/memberController.js';
 import * as expense from '../controllers/expenseController.js';
+import * as settlement from '../controllers/settlementController.js';
 import * as chore from '../controllers/choreController.js';
 import * as stats from '../controllers/statsController.js';
 import * as feedback from '../controllers/feedbackController.js';
@@ -55,6 +57,11 @@ router.post('/dorms/:dormId/categories', memberCheck, requireInput, asyncHandler
 router.get('/dorms/:dormId/expenses', memberCheck, asyncHandler(expense.listExpenses));
 router.post('/dorms/:dormId/expenses', memberCheck, requireInput, asyncHandler(expense.createExpense));
 
+// 净额 / 结清凭证 / 整寝结清
+router.get('/dorms/:dormId/balances', memberCheck, asyncHandler(settlement.getBalances));
+router.get('/dorms/:dormId/settlements', memberCheck, asyncHandler(settlement.listSettlements));
+router.post('/dorms/:dormId/settlements', memberCheck, requireInput, asyncHandler(settlement.settleAll));
+
 router.get('/dorms/:dormId/chores', memberCheck, asyncHandler(chore.listChores));
 router.post('/dorms/:dormId/chores', memberCheck, requireInput, asyncHandler(chore.createChore));
 
@@ -72,3 +79,9 @@ router.post('/feedback', asyncHandler(feedback.submit));
 // ---------- 全局维度（仍需登录；细粒度归属校验留 TODO） ----------
 router.get('/expenses/:expenseId', asyncHandler(expense.getExpense));
 router.get('/chores/:choreId/schedule', asyncHandler(chore.getSchedule));
+
+// ---------- 账单维护：垫付人 / 宿舍长 / 可编辑成员 / 开发组管理员 ----------
+// 与上面的 GET /expenses/:expenseId 路径段数不同，不存在匹配顺序冲突
+router.patch('/expenses/:expenseId/settled', requireExpenseEditor(), asyncHandler(expense.setSettled));
+router.patch('/expenses/:expenseId', requireExpenseEditor(), asyncHandler(expense.updateExpense));
+router.delete('/expenses/:expenseId', requireExpenseEditor(), asyncHandler(expense.deleteExpense));

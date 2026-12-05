@@ -208,6 +208,38 @@ function deleteBill(id) {
   var removed = db.bills.splice(idx, 1)[0]; save();
   return function undo() { db.bills.splice(Math.min(idx, db.bills.length), 0, removed); save(); };
 }
+function updateBill(id, draft) {
+  init();
+  var b = null;
+  for (var i = 0; i < db.bills.length; i++) if (db.bills[i].id === id) { b = db.bills[i]; break; }
+  if (!b) return { ok: false, msg: '账单不存在，可能已被删除' };
+  if (!draft.title || !draft.title.trim()) return { ok: false, msg: '请填写事由' };
+  if (!Number.isInteger(draft.amountCents) || draft.amountCents <= 0) return { ok: false, msg: '金额必须大于 0' };
+  if (!draft.participantIds || !draft.participantIds.length) return { ok: false, msg: '至少选择一位参与分摊的人' };
+  if (draft.splitMode !== 'equal' && !isHead()) return { ok: false, msg: '仅寝室长可设定比例/自定义分摊' };
+  var splits = computeSplits(draft.amountCents, draft.participantIds, draft.splitMode, draft.ratios);
+  var sum = splits.reduce(function (s, x) { return s + x.cents; }, 0);
+  if (sum !== draft.amountCents) return { ok: false, msg: '分摊合计与总额不一致（守恒校验失败）' };
+  b.title = draft.title.trim();
+  b.amountCents = draft.amountCents;
+  b.categoryId = draft.categoryId || b.categoryId;
+  b.payerId = draft.payerId || b.payerId;
+  b.participantIds = draft.participantIds.slice();
+  b.splitMode = draft.splitMode;
+  b.splits = splits;
+  b.occurredOn = draft.occurredOn || b.occurredOn;
+  b.note = draft.note || '';
+  b.updatedAt = Date.now();
+  save();
+  return { ok: true, bill: b };
+}
+function setBillSettled(id, settled) {
+  init();
+  for (var i = 0; i < db.bills.length; i++) if (db.bills[i].id === id) {
+    db.bills[i].settled = !!settled; save(); return db.bills[i];
+  }
+  return null;
+}
 
 // ---------- 净额结算（贪心最小转账） ----------
 // 口径：仅未结清账单产生净额；结算记录为历史凭证（结清时账单已整体出池），
@@ -507,7 +539,8 @@ module.exports = {
   me: me, myDorm: myDorm, userById: userById, dormById: dormById, catById: catById,
   members: members, cats: cats, billsOf: billsOf, isHead: isHead, isAdmin: isAdmin, roleCN: roleCN,
   login: login, logout: logout,
-  splitCents: splitCents, computeSplits: computeSplits, addBill: addBill, deleteBill: deleteBill,
+  splitCents: splitCents, computeSplits: computeSplits, addBill: addBill, updateBill: updateBill,
+  setBillSettled: setBillSettled, deleteBill: deleteBill,
   balances: balances, transfers: transfers, settleAll: settleAll,
   dutyRange: dutyRange, checkin: checkin, requestSwap: requestSwap, respondSwap: respondSwap,
   stats: stats, anonCompare: anonCompare, report: report,

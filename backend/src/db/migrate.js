@@ -14,6 +14,9 @@ const ADD_COLUMNS = [
   { table: 'feedback', column: 'handled_by', ddl: 'TEXT' },
   // 无默认值：老行回填为 created_at，新行由仓储层显式写入
   { table: 'feedback', column: 'updated_at', ddl: 'TEXT', backfill: 'UPDATE feedback SET updated_at = created_at WHERE updated_at IS NULL' },
+  // 账单维护：单独结清开关 + 修改时间（老行回填 created_at）
+  { table: 'expense', column: 'settled', ddl: 'INTEGER NOT NULL DEFAULT 0' },
+  { table: 'expense', column: 'updated_at', ddl: 'TEXT', backfill: 'UPDATE expense SET updated_at = created_at WHERE updated_at IS NULL' },
 ];
 
 function columnsOf(db, table) {

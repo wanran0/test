@@ -2,6 +2,7 @@ import { expenseRepo } from '../models/expenseRepo.js';
 import { memberRepo } from '../models/memberRepo.js';
 import { computeShares } from '../services/splitService.js';
 import { yuanToCents } from '../utils/money.js';
+import { getDb } from '../db/index.js';
 
 // GET /api/dorms/:dormId/categories
 export async function listCategories(req, res) {
@@ -77,4 +78,107 @@ export async function getExpense(req, res) {
     throw e;
   }
   res.json({ expense });
+}
+
+const SPLIT_MODES = ['equal', 'ratio', 'designated'];
+
+function fail(statusCode, message) {
+  const e = new Error(message);
+  e.statusCode = statusCode;
+  return e;
+}
+
+// PATCH /api/expenses/:expenseId
+// 可改：title / amountCents|amountYuan / categoryId / payerMemberId / splitMode /
+//       participants / occurredOn / note（都可省略，省略即沿用原值）
+// 权限已由 requireExpenseEditor 把关；改金额/参与人/方式会重算分摊明细。
+export async function updateExpense(req, res) {
+  const current = expenseRepo.byId(req.params.expenseId);
+  if (!current) throw fail(404, '费用不存在');
+  const b = req.body || {};
+  const isHead = !!req.isDormHead;
+
+  const amountCents =
+    b.amountCents != null ? Number(b.amountCents)
+    : b.amountYuan != null ? yuanToCents(b.amountYuan)
+    : current.amount_cents;
+  if (!Number.isInteger(amountCents) || amountCents <= 0) {
+    throw fail(400, '金额无效：需为大于 0 的整数分（amountCents 或 amountYuan）');
+  }
+
+  const splitMode = b.splitMode || current.split_mode;
+  if (!SPLIT_MODES.includes(splitMode)) {
+    throw fail(400, 'splitMode 只能是 equal / ratio / designated');
+  }
+
+  const title = b.title != null ? String(b.title).trim() : current.title;
+  if (!title) throw fail(400, '事由 title 不能为空');
+
+  // 参与人：显式传 participants 用新的，否则沿用现有分摊明细（权重/指定金额一并沿用）
+  const participantsProvided = Array.isArray(b.participants) && b.participants.length > 0;
+  const participants = participantsProvided
+    ? b.participants.map((p) => ({ memberId: p.memberId, weight: p.weight, cents: p.cents }))
+    : current.shares.map((s) => ({
+        memberId: s.dorm_member_id,
+        weight: s.weight,
+        cents: s.share_cents,
+      }));
+
+  const memberIds = new Set(memberRepo.listByDorm(current.dorm_id).map((m) => m.id));
+  const payerMemberId = b.payerMemberId || current.payer_member_id;
+  if (!memberIds.has(payerMemberId)) throw fail(400, '垫付人必须是该寝室成员');
+  if (new Set(participants.map((p) => p.memberId)).size !== participants.length) {
+    throw fail(400, '参与分摊的成员不能重复');
+  }
+  for (const p of participants) {
+    if (!memberIds.has(p.memberId)) throw fail(400, '参与分摊的成员必须属于该寝室');
+  }
+
+  if (b.categoryId) {
+    const cat = getDb()
+      .prepare('SELECT id FROM expense_category WHERE id = ? AND dorm_id = ?')
+      .get(b.categoryId, current.dorm_id);
+    if (!cat) throw fail(400, '类别不属于该寝室');
+  }
+
+  // 与小程序一致：比例 / 指定金额分摊只有宿舍长能改动
+  const amountChanged = amountCents !== current.amount_cents;
+  const modeChanged = splitMode !== current.split_mode;
+  if (splitMode !== 'equal' && !isHead && (amountChanged || modeChanged || participantsProvided)) {
+    throw fail(403, '仅宿舍长可设定比例 / 指定金额分摊');
+  }
+
+  const shares = computeShares({ amountCents, mode: splitMode, participants });
+
+  const updated = expenseRepo.updateWithShares({
+    id: current.id,
+    expense: {
+      categoryId: b.categoryId !== undefined ? b.categoryId : current.category_id,
+      title,
+      amountCents,
+      payerMemberId,
+      splitMode,
+      occurredOn: b.occurredOn || current.occurred_on,
+      note: b.note !== undefined ? b.note : current.note,
+    },
+    shares: shares.map((s, i) => ({ ...s, weight: participants[i]?.weight ?? 1 })),
+  });
+
+  res.json({ expense: updated });
+}
+
+// DELETE /api/expenses/:expenseId  —— 硬删除，分摊明细随外键级联清除
+export async function deleteExpense(req, res) {
+  const removed = expenseRepo.remove(req.params.expenseId);
+  if (!removed) throw fail(404, '费用不存在');
+  res.json({ ok: true, expense: removed });
+}
+
+// PATCH /api/expenses/:expenseId/settled  { settled: boolean }  —— 单笔结清开关（幂等）
+export async function setSettled(req, res) {
+  const b = req.body || {};
+  if (typeof b.settled !== 'boolean') throw fail(400, 'settled 必须是布尔值');
+  const updated = expenseRepo.setSettled(req.params.expenseId, b.settled);
+  if (!updated) throw fail(404, '费用不存在');
+  res.json({ expense: updated });
 }

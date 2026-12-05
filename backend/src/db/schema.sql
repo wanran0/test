@@ -56,7 +56,9 @@ CREATE TABLE IF NOT EXISTS expense (
   split_mode     TEXT NOT NULL DEFAULT 'equal',             -- equal | ratio | designated
   occurred_on    TEXT NOT NULL,                             -- YYYY-MM-DD
   note           TEXT,
-  created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+  settled        INTEGER NOT NULL DEFAULT 0,                -- 0 待结清 | 1 已结清（不进净额池）
+  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at     TEXT                                       -- 无默认值：老行回填 created_at，新行由仓储层写入
 );
 
 -- 每笔费用分摊到每位成员的应付金额（由 splitService 计算落库，合计==amount_cents）
@@ -67,6 +69,23 @@ CREATE TABLE IF NOT EXISTS expense_share (
   weight          REAL NOT NULL DEFAULT 1,        -- ratio 模式下的权重
   share_cents     INTEGER NOT NULL CHECK (share_cents >= 0),
   UNIQUE (expense_id, dorm_member_id)
+);
+
+-- 一次结清的历史凭证（结清时未结清账单整体出池，净额归零）
+CREATE TABLE IF NOT EXISTS settlement (
+  id          TEXT PRIMARY KEY,
+  dorm_id     TEXT NOT NULL REFERENCES dorm(id) ON DELETE CASCADE,
+  note        TEXT,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 结清凭证里的每一条转账建议：谁付给谁多少分
+CREATE TABLE IF NOT EXISTS settlement_transfer (
+  id             TEXT PRIMARY KEY,
+  settlement_id  TEXT NOT NULL REFERENCES settlement(id) ON DELETE CASCADE,
+  from_member_id TEXT NOT NULL REFERENCES dorm_member(id),
+  to_member_id   TEXT NOT NULL REFERENCES dorm_member(id),
+  amount_cents   INTEGER NOT NULL CHECK (amount_cents > 0)
 );
 
 -- 卫生值日项（轮换周期）

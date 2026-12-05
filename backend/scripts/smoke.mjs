@@ -245,5 +245,126 @@ check(rep.includes('占位') || rep.includes('未调用外部'), '报告显式�
 const anonReport = await call(`/dorms/${od.body.dorm.id}/ai/report`, { token: T });
 check(anonReport.status === 403, '非本寝成员请求 AI 报告 → 403');
 
+// ============ 8. 账单维护与结清 ============
+// 用独立寝室，避免污染上面的人均/匿名对比断言
+console.log('\n[8] 账单维护与结清');
+const s8 = await call('/auth/login', { method: 'POST', body: { code: 's8head', nickname: '结清测试长' } });
+const T8 = s8.body.token;
+const d8 = await call('/dorms', { method: 'POST', token: T8, body: { name: '结清测试寝', gender: 'mixed' } });
+const dorm8 = d8.body.dorm.id;
+const head8 = d8.body.members[0].id;
+const u8 = await call('/auth/login', { method: 'POST', body: { code: 's8mate', nickname: '结清测试员' } });
+const m8 = await call(`/dorms/${dorm8}/members`, {
+  method: 'POST', token: T8, body: { userId: u8.body.user.id, canInput: 1 },
+});
+const mate8 = m8.body.member.id;
+
+const e1 = await call(`/dorms/${dorm8}/expenses`, {
+  method: 'POST', token: T8,
+  body: {
+    title: '电费', amountCents: 10000, payerMemberId: head8, splitMode: 'equal',
+    participants: [{ memberId: head8 }, { memberId: mate8 }], occurredOn: '2026-11-01',
+  },
+});
+const eid = e1.body.expense.id;
+check(e1.status === 201 && sum(e1.body.expense.shares) === 10000, '建账：2 人均摊 ¥100');
+
+const patchedE = await call(`/expenses/${eid}`, {
+  method: 'PATCH', token: T8, body: { title: '电费（11月）', amountCents: 10001 },
+});
+check(
+  patchedE.status === 200 && patchedE.body.expense.title === '电费（11月）' &&
+    patchedE.body.expense.shares.length === 2 && sum(patchedE.body.expense.shares) === 10001,
+  'PATCH 改金额：分摊重算且合计守恒', JSON.stringify(patchedE.body.expense?.shares)
+);
+check(!!patchedE.body.expense.updated_at, 'PATCH 后写入 updated_at');
+
+const badAmt = await call(`/expenses/${eid}`, { method: 'PATCH', token: T8, body: { amountCents: 0 } });
+check(badAmt.status === 400, 'PATCH 金额 0 → 400', JSON.stringify(badAmt.body));
+
+const missing = await call('/expenses/does-not-exist', { method: 'PATCH', token: T8, body: { title: 'x' } });
+check(missing.status === 404, 'PATCH 不存在的账单 → 404');
+
+const denied8 = await call(`/expenses/${eid}`, { method: 'PATCH', token: T, body: { title: '越权' } });
+check(denied8.status === 403, '非本寝成员改账单 → 403', JSON.stringify(denied8.body));
+
+// 室友自己垫付的账单：可改备注，但改比例分摊要宿舍长
+const e2 = await call(`/dorms/${dorm8}/expenses`, {
+  method: 'POST', token: u8.body.token,
+  body: {
+    title: '零食', amountCents: 3000, payerMemberId: mate8, splitMode: 'equal',
+    participants: [{ memberId: head8 }, { memberId: mate8 }], occurredOn: '2026-11-02',
+  },
+});
+const eid2 = e2.body.expense.id;
+const ratioDenied = await call(`/expenses/${eid2}`, {
+  method: 'PATCH', token: u8.body.token,
+  body: { splitMode: 'ratio', participants: [{ memberId: head8, weight: 2 }, { memberId: mate8, weight: 1 }] },
+});
+check(ratioDenied.status === 403, '非宿舍长改比例分摊 → 403', JSON.stringify(ratioDenied.body));
+
+const noteOnly = await call(`/expenses/${eid2}`, {
+  method: 'PATCH', token: u8.body.token, body: { note: '补充说明' },
+});
+check(noteOnly.status === 200 && noteOnly.body.expense.note === '补充说明', '垫付人改备注 → 200');
+
+// 单笔结清开关
+const settledOne = await call(`/expenses/${eid2}/settled`, {
+  method: 'PATCH', token: T8, body: { settled: true },
+});
+check(settledOne.status === 200 && settledOne.body.expense.settled === 1, '单笔标记已结清');
+
+const badSettled = await call(`/expenses/${eid2}/settled`, {
+  method: 'PATCH', token: T8, body: { settled: 'yes' },
+});
+check(badSettled.status === 400, 'settled 非布尔 → 400', JSON.stringify(badSettled.body));
+
+// 净额：e2 已结清出池，只剩 e1（10001 分，2 人均摊 → 5001 + 5000）
+const bal = await call(`/dorms/${dorm8}/balances`, { token: T8 });
+const bHead = bal.body.balances?.find((b) => b.memberId === head8)?.cents;
+const bMate = bal.body.balances?.find((b) => b.memberId === mate8)?.cents;
+check(
+  bal.status === 200 && bal.body.unsettledExpenseCount === 1 && bal.body.balanced === true &&
+    bHead === 5000 && bMate === -5000,
+  '净额：仅未结清账单入池且合计为 0', JSON.stringify(bal.body)
+);
+check(
+  bal.body.transfers?.length === 1 && bal.body.transfers[0].from === mate8 &&
+    bal.body.transfers[0].to === head8 && bal.body.transfers[0].cents === 5000,
+  '最小转账建议 1 条：室友付给宿舍长 ¥50', JSON.stringify(bal.body.transfers)
+);
+
+const st = await call(`/dorms/${dorm8}/settlements`, {
+  method: 'POST', token: T8, body: { note: '11月结清' },
+});
+check(
+  st.status === 201 && st.body.settlement.transfers.length === 1 &&
+    st.body.settlement.settledExpenseCount === 1,
+  '整寝结清：写凭证并把未结清账单出池', JSON.stringify(st.body)
+);
+
+const after = await call(`/dorms/${dorm8}/balances`, { token: T8 });
+check(
+  after.body.unsettledExpenseCount === 0 && after.body.transfers.length === 0,
+  '结清后净额归零', JSON.stringify(after.body)
+);
+
+const again = await call(`/dorms/${dorm8}/settlements`, { method: 'POST', token: T8 });
+check(again.status === 409, '无待结清账单再次结清 → 409', JSON.stringify(again.body));
+
+const hist = await call(`/dorms/${dorm8}/settlements`, { token: T8 });
+check(
+  hist.status === 200 && hist.body.settlements.length === 1 && hist.body.settlements[0].note === '11月结清',
+  '结清历史可查'
+);
+
+const del = await call(`/expenses/${eid}`, { method: 'DELETE', token: T8 });
+check(
+  del.status === 200 && del.body.ok === true && del.body.expense.shares.length === 2,
+  'DELETE 返回被删账单（含分摊明细）'
+);
+const gone = await call(`/expenses/${eid}`, { token: T8 });
+check(gone.status === 404, '删除后再查 → 404');
+
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

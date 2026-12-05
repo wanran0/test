@@ -3,24 +3,44 @@ var F = require('../../utils/fmt.js');
 Page({
   data: {
     dorm: null, members: [], cats: [], isHead: false,
-    title: '', amountStr: '', categoryId: '', payerId: '', payerName: '', date: '',
-    parts: {}, mode: 'equal', ratios: {}, customs: {}, note: '', newCat: '',
+    editId: '', title: '', amountStr: '', categoryId: '', payerId: '', payerName: '', date: '',
+    parts: {}, ratios: {}, customs: {}, note: '', newCat: '', mode: 'equal',
     preview: [], previewSum: '0.00', diff: 0, diffStr: '0.00', ok: false, total: 0,
     modeCN: '均摊'
   },
-  onLoad: function () {
+  onLoad: function (q) {
     S.init();
     var me = S.me(); var dorm = S.myDorm();
     if (!dorm) { wx.showToast({ title: '请先加入寝室', icon: 'none' }); setTimeout(function () { wx.navigateBack(); }, 900); return; }
     var members = S.members(dorm.id);
     var parts = {}, ratios = {}, customs = {};
-    members.forEach(function (m) { parts[m.id] = true; ratios[m.id] = '1'; customs[m.id] = ''; });
+    members.forEach(function (m) { parts[m.id] = false; ratios[m.id] = '1'; customs[m.id] = ''; });
     var cats = S.cats(dorm.id);
+    var b = null;
+    if (q && q.id) {
+      S.allBills().forEach(function (x) { if (x.id === q.id) b = x; });
+      if (!b) { wx.showToast({ title: '账单不存在', icon: 'none' }); setTimeout(function () { wx.navigateBack(); }, 900); return; }
+      (b.participantIds || []).forEach(function (id) {
+        if (parts[id] !== undefined) parts[id] = true;
+      });
+      (b.splits || []).forEach(function (s) {
+        if (customs[s.memberId] !== undefined) customs[s.memberId] = F.yuan(s.cents);
+        if (ratios[s.memberId] !== undefined) ratios[s.memberId] = String(s.cents || 1);
+      });
+    } else {
+      members.forEach(function (m) { parts[m.id] = true; });
+    }
     this.setData({
       dorm: dorm, members: members, cats: cats, isHead: S.isHead(),
-      payerId: me.id, payerName: me.name, date: F.today(),
+      editId: b ? b.id : '',
+      title: b ? b.title : '', amountStr: b ? F.yuan(b.amountCents) : '',
+      categoryId: b ? b.categoryId : (cats.length ? cats[0].id : ''),
+      payerId: b ? b.payerId : me.id,
+      payerName: b ? ((S.userById(b.payerId) || {}).name || me.name) : me.name,
+      date: b ? b.occurredOn : F.today(),
       parts: parts, ratios: ratios, customs: customs,
-      categoryId: cats.length ? cats[0].id : ''
+      note: b ? (b.note || '') : '',
+      mode: b ? b.splitMode : 'equal'
     });
     this.calc();
   },
@@ -102,13 +122,19 @@ Page({
       if (d.mode === 'custom') return Math.round((parseFloat(d.customs[id]) || 0) * 100);
       return 1;
     });
-    var res = S.addBill({
-      dormId: d.dorm.id, title: d.title.trim(), amountCents: d.total, categoryId: d.categoryId,
-      payerId: d.payerId, participantIds: ids, splitMode: d.mode, ratios: ratios,
-      occurredOn: d.date, note: d.note.trim()
-    });
+    var res = d.editId
+      ? S.updateBill(d.editId, {
+          title: d.title.trim(), amountCents: d.total, categoryId: d.categoryId,
+          payerId: d.payerId, participantIds: ids, splitMode: d.mode, ratios: ratios,
+          occurredOn: d.date, note: d.note.trim()
+        })
+      : S.addBill({
+          dormId: d.dorm.id, title: d.title.trim(), amountCents: d.total, categoryId: d.categoryId,
+          payerId: d.payerId, participantIds: ids, splitMode: d.mode, ratios: ratios,
+          occurredOn: d.date, note: d.note.trim()
+        });
     if (!res.ok) { wx.showToast({ title: res.msg, icon: 'none' }); return; }
-    wx.showToast({ title: '已入账 ¥' + F.yuan(d.total), icon: 'success' });
+    wx.showToast({ title: (d.editId ? '已保存 ¥' : '已入账 ¥') + F.yuan(d.total), icon: 'success' });
     setTimeout(function () { wx.navigateBack(); }, 700);
   }
 });

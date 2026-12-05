@@ -73,6 +73,69 @@ export const expenseRepo = {
     return expense;
   },
 
+  // 事务：改账单主体 + 整批替换分摊明细（明细必须整体重算，不做逐行 patch）
+  updateWithShares({ id, expense, shares }) {
+    const db = getDb();
+    db.exec('BEGIN');
+    try {
+      db.prepare(
+        `UPDATE expense
+            SET category_id = ?, title = ?, amount_cents = ?, payer_member_id = ?,
+                split_mode = ?, occurred_on = ?, note = ?, updated_at = datetime('now')
+          WHERE id = ?`
+      ).run(
+        expense.categoryId ?? null,
+        expense.title,
+        expense.amountCents,
+        expense.payerMemberId,
+        expense.splitMode,
+        expense.occurredOn,
+        expense.note ?? null,
+        id
+      );
+      db.prepare('DELETE FROM expense_share WHERE expense_id = ?').run(id);
+      const ins = db.prepare(
+        `INSERT INTO expense_share (id, expense_id, dorm_member_id, weight, share_cents)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      for (const s of shares) {
+        ins.run(newId(), id, s.memberId, s.weight ?? 1, s.shareCents);
+      }
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+    return this.byId(id);
+  },
+
+  // 硬删除：expense_share 靠外键 ON DELETE CASCADE 一起清掉。
+  // 返回被删的完整账单（含 shares），便于客户端提示与补偿。
+  remove(id) {
+    const existing = this.byId(id);
+    if (!existing) return null;
+    getDb().prepare('DELETE FROM expense WHERE id = ?').run(id);
+    return existing;
+  },
+
+  // 单笔结清开关（幂等）：settled=1 的账单不再进入净额池
+  setSettled(id, settled) {
+    getDb()
+      .prepare(`UPDATE expense SET settled = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(settled ? 1 : 0, id);
+    return this.byId(id);
+  },
+
+  // 结算用：该寝未结清账单及其分摊明细
+  listUnsettledWithShares(dormId) {
+    const db = getDb();
+    const rows = db
+      .prepare('SELECT * FROM expense WHERE dorm_id = ? AND settled = 0 ORDER BY occurred_on')
+      .all(dormId);
+    const stmt = db.prepare('SELECT * FROM expense_share WHERE expense_id = ?');
+    return rows.map((e) => ({ ...e, shares: stmt.all(e.id) }));
+  },
+
   listByDorm(dormId) {
     return getDb()
       .prepare('SELECT * FROM expense WHERE dorm_id = ? ORDER BY occurred_on DESC')
