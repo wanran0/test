@@ -15,10 +15,18 @@ export function computeShares({ amountCents, mode, participants }) {
 
   if (mode === 'designated') {
     // 直接指定每人金额，校验合计
-    const shares = participants.map((p) => ({
-      memberId: p.memberId,
-      shareCents: Math.round(Number(p.cents)),
-    }));
+    // DEF-07：cents 必须为非负整数分，非法值给出可定位的提示，而不是 NaN
+    const shares = [];
+    for (const p of participants) {
+      const cents = Number(p.cents);
+      if (p.cents === undefined || p.cents === null || p.cents === '' || !Number.isFinite(cents)) {
+        throw badRequest('指定金额模式需逐人填写金额（cents 数值，单位：分）');
+      }
+      if (!Number.isInteger(cents) || cents < 0) {
+        throw badRequest('指定金额模式：cents 必须为大于等于 0 的整数分');
+      }
+      shares.push({ memberId: p.memberId, shareCents: cents });
+    }
     const total = shares.reduce((a, s) => a + s.shareCents, 0);
     if (total !== amountCents) {
       throw badRequest(`指定金额合计 ${total} 与总额 ${amountCents} 不符`);

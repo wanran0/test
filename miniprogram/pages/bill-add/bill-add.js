@@ -134,7 +134,12 @@ Page({
           occurredOn: d.date, note: d.note.trim()
         });
     if (!res.ok) { wx.showToast({ title: res.msg, icon: 'none' }); return; }
-    wx.showToast({ title: (d.editId ? '已保存 ¥' : '已入账 ¥') + F.yuan(d.total), icon: 'success' });
+    if (res.settledReset) {
+      // DEF-01：金额 / 参与人 / 分摊方式变化 → 原已结清账单退回待结清
+      wx.showToast({ title: '已保存，该账单退回待结清', icon: 'none' });
+    } else {
+      wx.showToast({ title: (d.editId ? '已保存 ¥' : '已入账 ¥') + F.yuan(d.total), icon: 'success' });
+    }
     setTimeout(function () { wx.navigateBack(); }, 700);
   }
 });

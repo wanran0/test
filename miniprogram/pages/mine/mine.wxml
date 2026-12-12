@@ -41,6 +41,17 @@
     </view>
 
     <view class="card" style="padding:8rpx 28rpx">
+      <view class="lrow press" bindtap="exportLedger">
+        <view class="grow"><view class="bold">导出账本快照</view><view class="sub">复制到剪贴板，供联调导入服务端</view></view>
+        <view class="go">›</view>
+      </view>
+      <view class="lrow press" bindtap="importLedger">
+        <view class="grow"><view class="bold">导入账本快照</view><view class="sub">从剪贴板读取并覆盖本地账本</view></view>
+        <view class="go">›</view>
+      </view>
+    </view>
+
+    <view class="card" style="padding:8rpx 28rpx">
       <view class="lrow press" bindtap="resetData">
         <view class="grow"><view class="bold">重置演示数据</view><view class="sub">恢复初始种子账本</view></view>
         <view class="go">›</view>

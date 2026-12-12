@@ -58,13 +58,73 @@ export function requireDormHead(paramName = 'dormId') {
   };
 }
 
+// 校验当前用户可读取指定账单：需为该寝成员，或开发组管理员。
+// 已软删除的账单一律 404（不泄露存在性）。注入 req.expense、req.member。
+export function requireExpenseReader(paramName = 'expenseId') {
+  return (req, res, next) => {
+    const expenseId = req.params[paramName];
+    if (!expenseId) return res.status(400).json({ error: '缺少 expenseId' });
+    const expense = getDb()
+      .prepare('SELECT * FROM expense WHERE id = ? AND deleted_at IS NULL')
+      .get(expenseId);
+    if (!expense) return res.status(404).json({ error: '费用不存在' });
+    const member = getMemberInDorm(expense.dorm_id, req.user.id);
+    if (!member && !req.user.is_admin) {
+      return res.status(403).json({ error: '非该寝室成员' });
+    }
+    req.expense = expense;
+    req.member = member || null;
+    next();
+  };
+}
+
+// 要求寝室管理者（宿舍长）或开发组管理员：用于类别维护等寝室级写操作
+export function requireDormManager(paramName = 'dormId') {
+  return (req, res, next) => {
+    if (!req.member) return res.status(403).json({ error: '需要成员身份' });
+    const isManager = req.member.role === 'dorm_head' || !!req.user.is_admin;
+    if (!isManager) {
+      return res.status(403).json({ error: '仅宿舍长 / 管理员可维护该寝室配置' });
+    }
+    next();
+  };
+}
+
+// 校验当前用户可恢复（撤销删除）指定账单：需为该寝成员，且是垫付人 /
+// 宿舍长 / 可编辑成员 / 开发组管理员。允许命中已软删除的账单。
+export function requireExpenseRestorer(paramName = 'expenseId') {
+  return (req, res, next) => {
+    const expenseId = req.params[paramName];
+    if (!expenseId) return res.status(400).json({ error: '缺少 expenseId' });
+    const expense = getDb().prepare('SELECT * FROM expense WHERE id = ?').get(expenseId);
+    if (!expense) return res.status(404).json({ error: '费用不存在' });
+    if (!expense.deleted_at) return res.status(400).json({ error: '该账单未被删除，无需恢复' });
+    const member = getMemberInDorm(expense.dorm_id, req.user.id);
+    if (!member) return res.status(403).json({ error: '非该寝室成员' });
+    const isDormHead = member.role === 'dorm_head';
+    const canRestore =
+      isDormHead || member.can_edit === 1 || expense.payer_member_id === member.id || !!req.user.is_admin;
+    if (!canRestore) {
+      return res
+        .status(403)
+        .json({ error: '仅垫付人 / 宿舍长 / 可编辑成员 / 管理员可恢复该账单' });
+    }
+    req.expense = expense;
+    req.member = member;
+    req.isDormHead = isDormHead;
+    next();
+  };
+}
+
 // 校验当前用户可维护指定账单：需为该寝成员，且是垫付人 / 宿舍长 /
 // 有 can_edit 的成员 / 开发组管理员。注入 req.expense、req.member、req.isDormHead。
 export function requireExpenseEditor(paramName = 'expenseId') {
   return (req, res, next) => {
     const expenseId = req.params[paramName];
     if (!expenseId) return res.status(400).json({ error: '缺少 expenseId' });
-    const expense = getDb().prepare('SELECT * FROM expense WHERE id = ?').get(expenseId);
+    const expense = getDb()
+      .prepare('SELECT * FROM expense WHERE id = ? AND deleted_at IS NULL')
+      .get(expenseId);
     if (!expense) return res.status(404).json({ error: '费用不存在' });
     const member = getMemberInDorm(expense.dorm_id, req.user.id);
     if (!member) return res.status(403).json({ error: '非该寝室成员' });

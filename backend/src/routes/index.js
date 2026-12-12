@@ -6,7 +6,10 @@ import {
   requireInput,
   requireAdmin,
   requireDormHead,
+  requireDormManager,
   requireExpenseEditor,
+  requireExpenseReader,
+  requireExpenseRestorer,
 } from '../middleware/auth.js';
 import * as auth from '../controllers/authController.js';
 import * as member from '../controllers/memberController.js';
@@ -53,6 +56,9 @@ router.post('/dorms/:dormId/members', memberCheck, requireInput, asyncHandler(me
 
 router.get('/dorms/:dormId/categories', memberCheck, asyncHandler(expense.listCategories));
 router.post('/dorms/:dormId/categories', memberCheck, requireInput, asyncHandler(expense.addCategory));
+// 类别维护（DEF-05）：仅宿舍长 / 管理员可重命名或删除
+router.patch('/dorms/:dormId/categories/:categoryId', memberCheck, requireDormManager('dormId'), asyncHandler(expense.renameCategory));
+router.delete('/dorms/:dormId/categories/:categoryId', memberCheck, requireDormManager('dormId'), asyncHandler(expense.deleteCategory));
 
 router.get('/dorms/:dormId/expenses', memberCheck, asyncHandler(expense.listExpenses));
 router.post('/dorms/:dormId/expenses', memberCheck, requireInput, asyncHandler(expense.createExpense));
@@ -76,8 +82,9 @@ router.put('/dorms/:dormId/consent', memberCheck, requireDormHead('dormId'), asy
 // ---------- 反馈提交（可关联自己的寝室，也可不关联） ----------
 router.post('/feedback', asyncHandler(feedback.submit));
 
-// ---------- 全局维度（仍需登录；细粒度归属校验留 TODO） ----------
-router.get('/expenses/:expenseId', asyncHandler(expense.getExpense));
+// ---------- 全局维度（仍需登录） ----------
+// DEF-03：账单读取增加归属校验 —— 同寝成员或开发组管理员可读，跨寝 403
+router.get('/expenses/:expenseId', requireExpenseReader(), asyncHandler(expense.getExpense));
 router.get('/chores/:choreId/schedule', asyncHandler(chore.getSchedule));
 
 // ---------- 账单维护：垫付人 / 宿舍长 / 可编辑成员 / 开发组管理员 ----------
@@ -85,3 +92,5 @@ router.get('/chores/:choreId/schedule', asyncHandler(chore.getSchedule));
 router.patch('/expenses/:expenseId/settled', requireExpenseEditor(), asyncHandler(expense.setSettled));
 router.patch('/expenses/:expenseId', requireExpenseEditor(), asyncHandler(expense.updateExpense));
 router.delete('/expenses/:expenseId', requireExpenseEditor(), asyncHandler(expense.deleteExpense));
+// 撤销软删除（DEF-04）
+router.post('/expenses/:expenseId/restore', requireExpenseRestorer(), asyncHandler(expense.restoreExpense));

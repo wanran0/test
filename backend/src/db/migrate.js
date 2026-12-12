@@ -17,6 +17,8 @@ const ADD_COLUMNS = [
   // 账单维护：单独结清开关 + 修改时间（老行回填 created_at）
   { table: 'expense', column: 'settled', ddl: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'expense', column: 'updated_at', ddl: 'TEXT', backfill: 'UPDATE expense SET updated_at = created_at WHERE updated_at IS NULL' },
+  // 删除改为软删除（可撤销）：deleted_at 非空即已删除，restore 可还原
+  { table: 'expense', column: 'deleted_at', ddl: 'TEXT' },
 ];
 
 function columnsOf(db, table) {

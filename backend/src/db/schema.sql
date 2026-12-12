@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS expense (
   note           TEXT,
   settled        INTEGER NOT NULL DEFAULT 0,                -- 0 待结清 | 1 已结清（不进净额池）
   created_at     TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at     TEXT                                       -- 无默认值：老行回填 created_at，新行由仓储层写入
+  updated_at     TEXT,                                      -- 无默认值：老行回填 created_at，新行由仓储层写入
+  deleted_at     TEXT                                       -- 软删除标记：非空表示已删除，可经 restore 撤销
 );
 
 -- 每笔费用分摊到每位成员的应付金额（由 splitService 计算落库，合计==amount_cents）

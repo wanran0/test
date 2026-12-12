@@ -47,6 +47,20 @@
       </view>
 
       <view class="card">
+        <view class="card-title"><view class="t">费用类别</view><view class="more" wx:if="{{isHead}}">寝室长可重命名 / 删除</view></view>
+        <view wx:for="{{cats}}" wx:key="id" class="lrow">
+          <view class="avatar" style="background:{{item.hue}}">{{item.name[0]}}</view>
+          <view class="grow">
+            <view class="row"><text class="bold">{{item.name}}</text></view>
+            <view class="sub">{{item.used}} 笔账单引用</view>
+          </view>
+          <view wx:if="{{isHead}}" class="rm" data-id="{{item.id}}" bindtap="openCat">改名</view>
+          <view wx:if="{{isHead}}" class="rm" data-id="{{item.id}}" bindtap="delCat">删除</view>
+        </view>
+        <view wx:if="{{!cats.length}}" class="sub">暂无类别，记账时可直接新增</view>
+      </view>
+
+      <view class="card">
         <view class="card-title"><view class="t">寝室公约</view><view class="more" wx:if="{{isHead}}" bindtap="openRules">编辑 ›</view></view>
         <view wx:for="{{dorm.rules}}" wx:key="*this" class="rule"><view class="rn num">{{index + 1}}</view><view class="grow">{{item}}</view></view>
         <view wx:if="{{!dorm.rules.length}}" class="sub">暂无公约</view>
@@ -64,6 +78,16 @@
     <view class="sub" style="margin:8rpx 0 18rpx">每行一条，保存后全员可见</view>
     <textarea class="textarea" style="min-height:280rpx" value="{{rulesText}}" bindinput="onRules" maxlength="400" />
     <button class="btn block" style="margin-top:22rpx" bindtap="saveRules">保存公约</button>
+  </view>
+
+  <view wx:if="{{sheet === 'cat'}}" class="mask" bindtap="closeSheet"></view>
+  <view wx:if="{{sheet === 'cat'}}" class="sheet">
+    <view class="grab"></view>
+    <view class="h2">重命名费用类别</view>
+    <view class="sub" style="margin:8rpx 0 18rpx">同寝室内类别名不可重复</view>
+    <input class="input" placeholder="新的类别名称" value="{{editCatName}}" bindinput="onCatName" maxlength="12" />
+    <view wx:if="{{catHint}}" class="sub" style="color:var(--verm);margin-top:12rpx">{{catHint}}</view>
+    <button class="btn block" style="margin-top:22rpx" bindtap="saveCat">保存</button>
   </view>
   <snack id="snack"></snack>
 </view>

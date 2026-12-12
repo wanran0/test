@@ -13,9 +13,11 @@ d0.exec([
   "CREATE TABLE app_user (id TEXT PRIMARY KEY, openid TEXT UNIQUE, nickname TEXT NOT NULL, created_at TEXT)",
   "CREATE TABLE dorm (id TEXT PRIMARY KEY, name TEXT NOT NULL, gender TEXT, owner_id TEXT, created_at TEXT)",
   "CREATE TABLE feedback (id TEXT PRIMARY KEY, dorm_id TEXT, user_id TEXT, content TEXT NOT NULL, status TEXT, created_at TEXT)",
+  "CREATE TABLE expense (id TEXT PRIMARY KEY, dorm_id TEXT, title TEXT NOT NULL, amount_cents INTEGER NOT NULL, payer_member_id TEXT, split_mode TEXT, occurred_on TEXT, note TEXT, created_at TEXT)",
   "INSERT INTO app_user (id, openid, nickname) VALUES ('u1','o1','邹向惠')",
   "INSERT INTO dorm (id, name, gender, owner_id) VALUES ('d1','1号楼404','male','u1')",
   "INSERT INTO feedback (id, dorm_id, user_id, content, status, created_at) VALUES ('f1','d1','u1','旧数据一条','open','2026-10-01 08:00:00')",
+  "INSERT INTO expense (id, dorm_id, title, amount_cents, payer_member_id, split_mode, occurred_on, note, created_at) VALUES ('e1','d1','旧账单',1000,'m1','equal','2026-10-01',NULL,'2026-10-01 08:00:00')",
 ].join(';\n') + ';');
 d0.close();
 
@@ -44,6 +46,12 @@ check(db.prepare("SELECT report_consent FROM dorm WHERE id='d1'").get().report_c
 const oldFb = db.prepare("SELECT category, updated_at, created_at FROM feedback WHERE id='f1'").get();
 check(oldFb.category === 'feature', '老反馈行获得默认 category');
 check(oldFb.updated_at === oldFb.created_at, '老反馈行 updated_at 已回填为 created_at');
+for (const c of ['settled', 'updated_at', 'deleted_at'])
+  check(cols('expense').includes(c), `expense.${c} 已补齐`);
+const oldExp = db.prepare("SELECT settled, updated_at, deleted_at FROM expense WHERE id='e1'").get();
+check(oldExp.settled === 0, '老账单默认待结清');
+check(oldExp.updated_at === '2026-10-01 08:00:00', '老账单 updated_at 已回填为 created_at');
+check(oldExp.deleted_at === null, '老账单 deleted_at 为空（未删除）');
 db.close();
 
 // 新库路径：新插入的反馈应自带 updated_at

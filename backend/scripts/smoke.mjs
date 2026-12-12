@@ -1,10 +1,50 @@
-// 冒烟测试：先启动服务 (npm start)，再 node scripts/smoke.mjs（或 npm run smoke）
-// 覆盖：登录/建寝/权限/预置类别/三种分摊/排班轮换/反馈全流程/公开授权与k-匿名对比/AI 占位报告
-const BASE = process.env.BASE_URL || 'http://localhost:3000/api';
+// 冒烟测试：npm run smoke（自起服务 + 独立临时库，结果可重复）
+// 也可手动指定外部服务：BASE_URL=http://localhost:3000/api node scripts/smoke.mjs
+// 覆盖：登录/建寝/权限/预置类别/三种分摊/排班轮换/反馈全流程/公开授权与k-匿名对比/
+//       AI 占位报告/账单维护与结清/缺陷修复回归（DEF-01~DEF-07）
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+
 const ADMIN_CODE = process.env.ADMIN_CODE || 'dev-admin'; // 需与服务端 ADMIN_CODES 一致
 
-const call = async (path, { token, method = 'GET', body } = {}) => {
-  const res = await fetch(BASE + path, {
+// ---- 自起服务：使用独立临时库，保证每次运行的初始状态一致（k-匿名等断言可重复） ----
+let child = null;
+let BASE = process.env.BASE_URL;
+if (!BASE) {
+  const PORT = Number(process.env.SMOKE_PORT || 3311);
+  const DB = path.join(ROOT, 'data', 'smoke-test.db');
+  try { fs.unlinkSync(DB); } catch {}
+  BASE = `http://localhost:${PORT}/api`;
+  child = spawn(process.execPath, ['src/server.js'], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: String(PORT), DB_PATH: DB, ADMIN_CODES: ADMIN_CODE },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.on('data', () => {});
+  child.stderr.on('data', () => {});
+  const cleanup = () => {
+    if (child) { try { child.kill(); } catch {} child = null; }
+    try { fs.unlinkSync(DB); } catch {}
+  };
+  process.on('exit', cleanup);
+  process.on('SIGINT', () => { cleanup(); process.exit(130); });
+  // 等待服务就绪
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(BASE + '/health');
+      if (r.ok) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+const call = async (p, { token, method = 'GET', body } = {}) => {
+  const res = await fetch(BASE + p, {
     method,
     headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
     body: body ? JSON.stringify(body) : undefined,
@@ -366,5 +406,126 @@ check(
 const gone = await call(`/expenses/${eid}`, { token: T8 });
 check(gone.status === 404, '删除后再查 → 404');
 
+// DEF-04：软删除后可撤销恢复
+const restored = await call(`/expenses/${eid}/restore`, { method: 'POST', token: T8 });
+check(restored.status === 200 && restored.body.expense && restored.body.expense.deleted_at === null,
+  'DEF-04：软删除后可 restore 撤销', JSON.stringify(restored.body).slice(0, 160));
+const back = await call(`/expenses/${eid}`, { token: T8 });
+check(back.status === 200 && back.body.expense.shares.length === 2, 'DEF-04：恢复后账单与分摊明细回归');
+const restoreTwice = await call(`/expenses/${eid}/restore`, { method: 'POST', token: T8 });
+check(restoreTwice.status === 400, 'DEF-04：未删除的账单重复 restore → 400', JSON.stringify(restoreTwice.body));
+
+// ============ 9. 缺陷修复回归（DEF-01 / 02 / 03 / 05 / 07） ============
+console.log('\n[9] 缺陷修复回归');
+// DEF-02：金额必须为大于 0 的整数分
+const zeroAmt = await call(`/dorms/${dorm8}/expenses`, {
+  method: 'POST', token: T8, body: { title: '零元', amountCents: 0, splitMode: 'equal' },
+});
+check(zeroAmt.status === 400 && /金额无效/.test(zeroAmt.body.error || ''),
+  'DEF-02：amountCents=0 → 400 且提示可读', JSON.stringify(zeroAmt.body));
+
+// DEF-02：参与人必须属于该寝室
+const crossMember = await call(`/dorms/${dorm8}/expenses`, {
+  method: 'POST', token: T8,
+  body: { title: '跨寝', amountCents: 1000, splitMode: 'equal', participants: [{ memberId: headMemberId }] },
+});
+check(crossMember.status === 400 && /必须属于该寝室/.test(crossMember.body.error || ''),
+  'DEF-02：跨寝成员参与分摊 → 400', JSON.stringify(crossMember.body));
+
+// DEF-02：参与人不得重复
+const dupMember = await call(`/dorms/${dorm8}/expenses`, {
+  method: 'POST', token: T8,
+  body: { title: '重复', amountCents: 1000, splitMode: 'equal', participants: [{ memberId: head8 }, { memberId: head8 }] },
+});
+check(dupMember.status === 400 && /不能重复/.test(dupMember.body.error || ''),
+  'DEF-02：参与人重复 → 400', JSON.stringify(dupMember.body));
+
+// DEF-03：跨寝读取账单 403
+const st1 = await call(`/dorms/${dorm8}/expenses`, {
+  method: 'POST', token: T8,
+  body: {
+    title: '待改的账', amountCents: 2000, payerMemberId: head8, splitMode: 'equal',
+    participants: [{ memberId: head8 }, { memberId: mate8 }], occurredOn: '2026-11-05',
+  },
+});
+const stId = st1.body.expense.id;
+const crossRead = await call('/expenses/' + stId, { token: T });
+check(crossRead.status === 403, 'DEF-03：A 寝成员读 B 寝账单 → 403', JSON.stringify(crossRead.body));
+const adminRead = await call('/expenses/' + stId, { token: admin.body.token });
+check(adminRead.status === 200, 'DEF-03：开发组管理员可读任意账单', JSON.stringify(adminRead.body));
+
+// DEF-01：修改已结清账单的金额 → 退回待结清
+await call(`/expenses/${stId}/settled`, { method: 'PATCH', token: T8, body: { settled: true } });
+const editSettled = await call(`/expenses/${stId}`, {
+  method: 'PATCH', token: T8, body: { amountCents: 3000 },
+});
+check(editSettled.status === 200 && editSettled.body.settledReset === true &&
+  editSettled.body.expense.settled === 0,
+  'DEF-01：改金额后已结清账单退回待结清', JSON.stringify(editSettled.body.expense));
+// 重新标记结清后，仅改备注不应影响结清状态
+await call(`/expenses/${stId}/settled`, { method: 'PATCH', token: T8, body: { settled: true } });
+const noteOnlySettled = await call(`/expenses/${stId}`, {
+  method: 'PATCH', token: T8, body: { note: '仅改备注' },
+});
+check(noteOnlySettled.status === 200 && noteOnlySettled.body.settledReset === false &&
+  noteOnlySettled.body.expense.settled === 1,
+  'DEF-01：仅改备注不影响结清状态', JSON.stringify(noteOnlySettled.body.expense));
+
+// DEF-05：类别重命名 / 删除 / 引用保护 / 权限
+const catList = await call(`/dorms/${dorm8}/categories`, { token: T8 });
+const presetCat = catList.body.categories.find((c) => c.name === '电费');
+const renamed = await call(`/dorms/${dorm8}/categories/${presetCat.id}`, {
+  method: 'PATCH', token: T8, body: { name: '宿舍电费' },
+});
+check(renamed.status === 200 && renamed.body.category.name === '宿舍电费',
+  'DEF-05：类别重命名成功', JSON.stringify(renamed.body));
+const dupName = await call(`/dorms/${dorm8}/categories/${presetCat.id}`, {
+  method: 'PATCH', token: T8, body: { name: '水费' },
+});
+check(dupName.status === 409, 'DEF-05：同名类别 → 409', JSON.stringify(dupName.body));
+const catDenied = await call(`/dorms/${dorm8}/categories/${presetCat.id}`, {
+  method: 'PATCH', token: u8.body.token, body: { name: '改名尝试' },
+});
+check(catDenied.status === 403, 'DEF-05：非宿舍长改类别 → 403', JSON.stringify(catDenied.body));
+const catInUse = await call(`/dorms/${dorm8}/categories/${presetCat.id}`, {
+  method: 'DELETE', token: T8,
+});
+check(catInUse.status === 200 || catInUse.status === 409,
+  'DEF-05：类别删除按引用情况返回 200/409', JSON.stringify(catInUse.body));
+// 用一个被账单引用的类别验证引用保护
+const usedCat = await call(`/dorms/${dorm8}/categories`, {
+  method: 'POST', token: T8, body: { name: '被引用类别' },
+});
+const usedExp = await call(`/dorms/${dorm8}/expenses`, {
+  method: 'POST', token: T8,
+  body: {
+    title: '引用类别账单', amountCents: 1200, payerMemberId: head8, splitMode: 'equal',
+    participants: [{ memberId: head8 }, { memberId: mate8 }], occurredOn: '2026-11-06',
+    categoryId: usedCat.body.category.id,
+  },
+});
+check(usedExp.status === 201, 'DEF-05：账单可绑定自定义类别', JSON.stringify(usedExp.body).slice(0, 120));
+const catInUse2 = await call(`/dorms/${dorm8}/categories/${usedCat.body.category.id}`, {
+  method: 'DELETE', token: T8,
+});
+check(catInUse2.status === 409 && /引用/.test(catInUse2.body.error || ''),
+  'DEF-05：被账单引用的类别不可删除 → 409', JSON.stringify(catInUse2.body));
+const newCat = await call(`/dorms/${dorm8}/categories`, {
+  method: 'POST', token: T8, body: { name: '临时类别' },
+});
+const catDel = await call(`/dorms/${dorm8}/categories/${newCat.body.category.id}`, {
+  method: 'DELETE', token: T8,
+});
+check(catDel.status === 200, 'DEF-05：未被引用的类别可删除', JSON.stringify(catDel.body));
+
+// DEF-07：designated 模式未填金额 → 400 且提示可读
+const noCents = await call(`/dorms/${dorm8}/expenses`, {
+  method: 'POST', token: T8,
+  body: { title: '指定金额', amountCents: 1000, splitMode: 'designated', participants: [{ memberId: head8 }] },
+});
+check(noCents.status === 400 && !/NaN/.test(noCents.body.error || '') && /指定金额/.test(noCents.body.error || ''),
+  'DEF-07：designated 缺 cents → 400 且无 NaN', JSON.stringify(noCents.body));
+
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
+if (child) { try { child.kill(); } catch {} }
 process.exit(fail ? 1 : 0);

@@ -142,7 +142,7 @@ function members(dormId) {
 }
 function cats(dormId) { return db.categories.filter(function (c) { return c.dormId === dormId; }); }
 function billsOf(dormId) {
-  return db.bills.filter(function (b) { return b.dormId === dormId; })
+  return db.bills.filter(function (b) { return b.dormId === dormId && !b.deletedAt; })
     .sort(function (a, b) { return a.occurredOn < b.occurredOn ? 1 : a.occurredOn > b.occurredOn ? -1 : b.createdAt - a.createdAt; });
 }
 function isHead() { var m = me(); var d = myDorm(); return !!(m && d && d.headId === m.id); }
@@ -185,41 +185,102 @@ function computeSplits(total, parts, mode, ratios) {
   var weights = parts.map(function (_, i) { return mode === 'ratio' ? Math.max(0, +ratios[i] || 0) : 1; });
   return splitCents(total, weights).map(function (c, i) { return { memberId: parts[i], cents: c }; });
 }
+
+// DEF-07：自定义金额分摊的输入校验（比「合计不符」更可读）
+function checkCustomAmounts(total, ratios) {
+  for (var i = 0; i < ratios.length; i++) {
+    var v = ratios[i];
+    if (v === undefined || v === null || v === '' || !isFinite(v)) {
+      return '自定义金额模式：请为每位参与人填写金额';
+    }
+    if (!Number.isInteger(Math.round(v)) || Math.round(v) < 0) {
+      return '自定义金额模式：金额必须是不小于 0 的整数分';
+    }
+  }
+  var sum = ratios.reduce(function (s, x) { return s + Math.round(x || 0); }, 0);
+  if (sum !== total) return '自定义金额合计 ' + F.yuan(sum) + ' 与总额 ' + F.yuan(total) + ' 不符';
+  return null;
+}
+// DEF-02：账单入账前的统一校验（金额 / 事由 / 参与人归属 / 垫付人归属）
+function validateBill(draft, dormId) {
+  if (!draft.title || !String(draft.title).trim()) return '请填写事由';
+  if (!Number.isInteger(draft.amountCents) || draft.amountCents <= 0) return '金额必须大于 0';
+  if (!draft.participantIds || !draft.participantIds.length) return '至少选择一位参与分摊的人';
+  var d = dormById(dormId);
+  var memberIds = d ? d.memberIds : [];
+  var seen = {};
+  for (var i = 0; i < draft.participantIds.length; i++) {
+    var id = draft.participantIds[i];
+    if (seen[id]) return '参与分摊的成员不能重复';
+    seen[id] = 1;
+    if (memberIds.indexOf(id) < 0) return '参与分摊的成员必须属于该寝室';
+  }
+  if (draft.payerId && memberIds.indexOf(draft.payerId) < 0) return '垫付人必须是该寝室成员';
+  if (['equal', 'ratio', 'custom'].indexOf(draft.splitMode) < 0) return '分摊方式无效';
+  if (draft.splitMode === 'custom') {
+    var e = checkCustomAmounts(draft.amountCents, draft.ratios || []);
+    if (e) return e;
+  }
+  if (draft.splitMode === 'ratio') {
+    var wsum = (draft.ratios || []).reduce(function (s, x) { return s + Math.max(0, +x || 0); }, 0);
+    if (wsum <= 0) return '比例模式：至少一位成员的权重需大于 0';
+  }
+  return null;
+}
 function addBill(draft) {
   init();
   if (draft.splitMode !== 'equal' && !isHead()) return { ok: false, msg: '仅寝室长可设定比例/自定义分摊' };
+  var invalid = validateBill(draft, draft.dormId);
+  if (invalid) return { ok: false, msg: invalid };
   var splits = computeSplits(draft.amountCents, draft.participantIds, draft.splitMode, draft.ratios);
   var sum = splits.reduce(function (s, x) { return s + x.cents; }, 0);
   if (sum !== draft.amountCents) return { ok: false, msg: '分摊合计与总额不一致（守恒校验失败）' };
   var b = {
-    id: nid('b'), dormId: draft.dormId, title: draft.title, amountCents: draft.amountCents,
-    categoryId: draft.categoryId, payerId: draft.payerId, participantIds: draft.participantIds,
+    id: nid('b'), dormId: draft.dormId, title: String(draft.title).trim(), amountCents: draft.amountCents,
+    categoryId: draft.categoryId, payerId: draft.payerId, participantIds: draft.participantIds.slice(),
     splitMode: draft.splitMode, splits: splits, occurredOn: draft.occurredOn,
-    note: draft.note || '', createdAt: Date.now(), settled: false
+    note: draft.note || '', createdAt: Date.now(), settled: false, deletedAt: null
   };
   db.bills.push(b); save();
   return { ok: true, bill: b };
 }
+// DEF-04：软删除 + 可撤销（与后端 deleted_at / restore 语义对齐）
 function deleteBill(id) {
   init();
-  var idx = -1;
-  for (var i = 0; i < db.bills.length; i++) if (db.bills[i].id === id) idx = i;
-  if (idx < 0) return null;
-  var removed = db.bills.splice(idx, 1)[0]; save();
-  return function undo() { db.bills.splice(Math.min(idx, db.bills.length), 0, removed); save(); };
+  var b = null;
+  for (var i = 0; i < db.bills.length; i++) if (db.bills[i].id === id) { b = db.bills[i]; break; }
+  if (!b || b.deletedAt) return null;
+  b.deletedAt = Date.now(); save();
+  return function undo() { b.deletedAt = null; save(); };
+}
+// 撤销软删除（等价后端 POST /expenses/:id/restore）
+function restoreBill(id) {
+  init();
+  for (var i = 0; i < db.bills.length; i++) if (db.bills[i].id === id) {
+    db.bills[i].deletedAt = null; save(); return db.bills[i];
+  }
+  return null;
 }
 function updateBill(id, draft) {
   init();
   var b = null;
   for (var i = 0; i < db.bills.length; i++) if (db.bills[i].id === id) { b = db.bills[i]; break; }
-  if (!b) return { ok: false, msg: '账单不存在，可能已被删除' };
+  if (!b || b.deletedAt) return { ok: false, msg: '账单不存在，可能已被删除' };
   if (!draft.title || !draft.title.trim()) return { ok: false, msg: '请填写事由' };
   if (!Number.isInteger(draft.amountCents) || draft.amountCents <= 0) return { ok: false, msg: '金额必须大于 0' };
   if (!draft.participantIds || !draft.participantIds.length) return { ok: false, msg: '至少选择一位参与分摊的人' };
   if (draft.splitMode !== 'equal' && !isHead()) return { ok: false, msg: '仅寝室长可设定比例/自定义分摊' };
+  var invalid = validateBill(draft, b.dormId);
+  if (invalid) return { ok: false, msg: invalid };
   var splits = computeSplits(draft.amountCents, draft.participantIds, draft.splitMode, draft.ratios);
   var sum = splits.reduce(function (s, x) { return s + x.cents; }, 0);
   if (sum !== draft.amountCents) return { ok: false, msg: '分摊合计与总额不一致（守恒校验失败）' };
+  // DEF-01：金额 / 参与人 / 分摊方式变化时，已结清账单退回待结清
+  var oldIds = (b.participantIds || []).slice().sort();
+  var newIds = draft.participantIds.slice().sort();
+  var membersChanged = oldIds.length !== newIds.length || oldIds.some(function (v, i) { return v !== newIds[i]; });
+  var moneyChanged = draft.amountCents !== b.amountCents || draft.splitMode !== b.splitMode || membersChanged;
+  var settledReset = moneyChanged && b.settled;
   b.title = draft.title.trim();
   b.amountCents = draft.amountCents;
   b.categoryId = draft.categoryId || b.categoryId;
@@ -230,13 +291,16 @@ function updateBill(id, draft) {
   b.occurredOn = draft.occurredOn || b.occurredOn;
   b.note = draft.note || '';
   b.updatedAt = Date.now();
+  if (settledReset) b.settled = false;
   save();
-  return { ok: true, bill: b };
+  return { ok: true, bill: b, settledReset: settledReset };
 }
 function setBillSettled(id, settled) {
   init();
   for (var i = 0; i < db.bills.length; i++) if (db.bills[i].id === id) {
-    db.bills[i].settled = !!settled; save(); return db.bills[i];
+    db.bills[i].settled = !!settled;
+    db.bills[i].updatedAt = Date.now(); // 与后端 setSettled 写 updated_at 保持口径一致
+    save(); return db.bills[i];
   }
   return null;
 }
@@ -248,7 +312,7 @@ function balances(dormId) {
   var map = {};
   members(dormId).forEach(function (m) { map[m.id] = 0; });
   db.bills.forEach(function (b) {
-    if (b.dormId !== dormId || b.settled) return;
+    if (b.dormId !== dormId || b.settled || b.deletedAt) return;
     map[b.payerId] = (map[b.payerId] || 0) + b.amountCents;
     b.splits.forEach(function (s) { map[s.memberId] = (map[s.memberId] || 0) - s.cents; });
   });
@@ -278,7 +342,7 @@ function settleAll(dormId) {
   var tr = transfers(dormId);
   if (!tr.length) return { ok: false, msg: '当前没有待结清的差额' };
   db.settlements.push({ id: nid('s'), dormId: dormId, transfers: tr, createdAt: Date.now() });
-  db.bills.forEach(function (b) { if (b.dormId === dormId) b.settled = true; });
+  db.bills.forEach(function (b) { if (b.dormId === dormId && !b.deletedAt) b.settled = true; });
   save();
   return { ok: true, transfers: tr };
 }
@@ -312,6 +376,9 @@ function dutyRange(dormId, from, to) {
 function checkin(dutyId) {
   init();
   for (var i = 0; i < db.duty.length; i++) if (db.duty[i].id === dutyId) {
+    // 仅当日值日人本人可打卡（与页面层 selMine 判断形成双层防护）
+    var me0 = db.session && db.session.userId;
+    if (db.duty[i].memberId !== me0) return null;
     db.duty[i].done = true; db.duty[i].doneAt = Date.now(); save(); return db.duty[i];
   }
   return null;
@@ -477,6 +544,8 @@ function updateRules(dormId, rules) { init(); var d = dormById(dormId); if (d) {
 function reorderDuty(dormId, userId, dir) {
   init();
   var d = dormById(dormId); if (!d) return;
+  // dir 只接受 ±1，避免非数值方向把数组下标写成 undefined
+  if (dir !== 1 && dir !== -1) return;
   var i = d.dutyOrder.indexOf(userId); var j = i + dir;
   if (i < 0 || j < 0 || j >= d.dutyOrder.length) return;
   var tmp = d.dutyOrder[i]; d.dutyOrder[i] = d.dutyOrder[j]; d.dutyOrder[j] = tmp;
@@ -484,20 +553,88 @@ function reorderDuty(dormId, userId, dir) {
 }
 function addCategory(dormId, name) {
   init();
-  var c = { id: nid('c'), dormId: dormId, name: name, hue: HUES[db.categories.length % HUES.length] };
+  var n = String(name || '').trim();
+  if (!n) return null;
+  var c = { id: nid('c'), dormId: dormId, name: n, hue: HUES[db.categories.length % HUES.length] };
   db.categories.push(c); save(); return c;
+}
+// DEF-05：类别重命名（仅寝室长；同寝不允许同名）
+function renameCategory(dormId, categoryId, name) {
+  init();
+  if (!isHead()) return { ok: false, msg: '仅寝室长可维护类别' };
+  var n = String(name || '').trim();
+  if (!n) return { ok: false, msg: '请填写类别名称' };
+  var c = catById(categoryId);
+  if (!c || c.dormId !== dormId) return { ok: false, msg: '类别不存在' };
+  var dup = db.categories.some(function (x) { return x.dormId === dormId && x.id !== categoryId && x.name === n; });
+  if (dup) return { ok: false, msg: '同寝室已存在同名类别' };
+  c.name = n; save();
+  return { ok: true, category: c };
+}
+// DEF-05：类别删除（仅寝室长；仍被账单引用时禁止删除）
+function deleteCategory(dormId, categoryId) {
+  init();
+  if (!isHead()) return { ok: false, msg: '仅寝室长可维护类别' };
+  var c = catById(categoryId);
+  if (!c || c.dormId !== dormId) return { ok: false, msg: '类别不存在' };
+  var used = db.bills.filter(function (b) {
+    return b.dormId === dormId && b.categoryId === categoryId && !b.deletedAt;
+  }).length;
+  if (used > 0) return { ok: false, msg: '该类别仍被 ' + used + ' 笔账单引用，无法删除' };
+  db.categories = db.categories.filter(function (x) { return x.id !== categoryId; });
+  save();
+  return { ok: true, category: c };
+}
+
+// ---------- DEF-06：账本快照导出 / 导入（前后端联调的数据搬运口径） ----------
+// 演示版以本地账本为唯一数据源；导出的快照与 backend REST 字段一一对应，
+// 联调时可把快照作为导入体提交给服务端，避免两端字段口径分叉。
+function exportLedger() {
+  init();
+  return {
+    schema: 'g18-ledger/1',
+    exportedAt: Date.now(),
+    users: clone(db.users),
+    dorms: clone(db.dorms),
+    categories: clone(db.categories),
+    bills: clone(db.bills.filter(function (b) { return !b.deletedAt; })),
+    settlements: clone(db.settlements),
+    duty: clone(db.duty),
+    feedback: clone(db.feedback),
+    flags: clone(db.flags)
+  };
+}
+function importLedger(snapshot) {
+  init();
+  if (!snapshot || snapshot.schema !== 'g18-ledger/1') return { ok: false, msg: '快照格式无法识别（需 schema = g18-ledger/1）' };
+  if (!snapshot.users || !snapshot.dorms || !snapshot.bills) return { ok: false, msg: '快照缺少必要字段（users / dorms / bills）' };
+  db.users = clone(snapshot.users);
+  db.dorms = clone(snapshot.dorms);
+  db.categories = clone(snapshot.categories || []);
+  db.bills = clone(snapshot.bills);
+  db.settlements = clone(snapshot.settlements || []);
+  db.duty = clone(snapshot.duty || []);
+  db.feedback = clone(snapshot.feedback || []);
+  db.flags = clone(snapshot.flags || []);
+  var maxSeq = 100;
+  db.bills.forEach(function (b) {
+    var n = parseInt(String(b.id).replace(/\D/g, ''), 10);
+    if (!isNaN(n) && n > maxSeq) maxSeq = n;
+  });
+  db.seq = maxSeq;
+  save();
+  return { ok: true, bills: db.bills.length };
 }
 
 // ---------- 管理员 ----------
 function adminStats() {
   init();
-  var total = 0;
-  db.bills.forEach(function (b) { total += b.amountCents; });
+  var total = 0, n = 0;
+  db.bills.forEach(function (b) { if (b.deletedAt) return; total += b.amountCents; n++; });
   return {
     dorms: db.dorms.length,
     users: db.users.filter(function (u) { return u.role !== 'admin'; }).length,
-    bills: db.bills.length,
-    total: total,
+    bills: n,
     pendingFb: db.feedback.filter(function (f) { return f.status === 'pending'; }).length,
     pendingFlag: db.flags.filter(function (f) { return f.status === 'pending'; }).length,
     locked: db.users.filter(function (u) { return u.locked; }).length
@@ -548,11 +685,14 @@ module.exports = {
   createDorm: createDorm, joinByCode: joinByCode, leaveDorm: leaveDorm, removeMember: removeMember,
   updateRules: updateRules, reorderDuty: reorderDuty, addCategory: addCategory,
   adminStats: adminStats, lockUser: lockUser, updateDorm: updateDorm, deleteDorm: deleteDorm,
+  renameCategory: renameCategory, deleteCategory: deleteCategory,
+  exportLedger: exportLedger, importLedger: importLedger, checkCustomAmounts: checkCustomAmounts,
   allUsers: function () { init(); return db.users; },
   allDorms: function () { init(); return db.dorms; },
   allFeedback: function () { init(); return db.feedback; },
   allFlags: function () { init(); return db.flags; },
-  allBills: function () { init(); return db.bills; },
+  allBills: function () { init(); return db.bills.filter(function (b) { return !b.deletedAt; }); },
+  restoreBill: restoreBill,
   settlementsOf: function (dormId) {
     init();
     return db.settlements.filter(function (s) { return s.dormId === dormId; })

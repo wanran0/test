@@ -52,6 +52,34 @@ Page({
     }, 500);
   },
   go: function (e) { wx.navigateTo({ url: e.currentTarget.dataset.url }); },
+  // DEF-06：账本快照导出 / 导入（前后端联调的数据搬运口径）
+  exportLedger: function () {
+    var snap = S.exportLedger();
+    var text = JSON.stringify(snap);
+    wx.setClipboardData({
+      data: text,
+      success: function () {
+        wx.showToast({ title: '账本快照已复制（' + snap.bills.length + ' 笔账单）', icon: 'none' });
+      }
+    });
+  },
+  importLedger: function () {
+    var that = this;
+    wx.getClipboardData({
+      success: function (r) {
+        var data = r.data || '';
+        if (!data) { wx.showToast({ title: '剪贴板为空', icon: 'none' }); return; }
+        var snap = null;
+        try { snap = JSON.parse(data); } catch (e) { snap = null; }
+        if (!snap) { wx.showToast({ title: '剪贴板内容不是合法快照', icon: 'none' }); return; }
+        var res = S.importLedger(snap);
+        if (!res.ok) { wx.showToast({ title: res.msg, icon: 'none' }); return; }
+        wx.showToast({ title: '已导入 ' + res.bills + ' 笔账单', icon: 'success' });
+        that.onShow();
+      },
+      fail: function () { wx.showToast({ title: '读取剪贴板失败', icon: 'none' }); }
+    });
+  },
   resetData: function () {
     var that = this;
     wx.showModal({

@@ -32,17 +32,57 @@ export async function createExpense(req, res) {
 
   const amountCents =
     b.amountCents != null ? Number(b.amountCents) : yuanToCents(b.amountYuan);
-  if (!Number.isInteger(amountCents) || amountCents < 0) {
-    const e = new Error('金额无效：请提供 amountYuan 或 amountCents');
+  // DEF-02：金额必须为大于 0 的整数分，0 元账单不再允许入账
+  if (!Number.isInteger(amountCents) || amountCents <= 0) {
+    const e = new Error('金额无效：需为大于 0 的整数分（amountYuan 或 amountCents）');
     e.statusCode = 400;
     throw e;
   }
 
   const splitMode = b.splitMode || 'equal';
+  if (!SPLIT_MODES.includes(splitMode)) {
+    const e = new Error('splitMode 只能是 equal / ratio / designated');
+    e.statusCode = 400;
+    throw e;
+  }
+
   // 默认全体寝室成员均摊
   let participants = b.participants;
   if (!participants || participants.length === 0) {
     participants = memberRepo.listByDorm(dormId).map((m) => ({ memberId: m.id }));
+  }
+
+  // DEF-02：参与人必须属于该寝室，且不能重复
+  const memberIds = new Set(memberRepo.listByDorm(dormId).map((m) => m.id));
+  if (new Set(participants.map((p) => p.memberId)).size !== participants.length) {
+    const e = new Error('参与分摊的成员不能重复');
+    e.statusCode = 400;
+    throw e;
+  }
+  for (const p of participants) {
+    if (!memberIds.has(p.memberId)) {
+      const e = new Error('参与分摊的成员必须属于该寝室');
+      e.statusCode = 400;
+      throw e;
+    }
+  }
+
+  const payerMemberId = b.payerMemberId || req.member.id;
+  if (!memberIds.has(payerMemberId)) {
+    const e = new Error('垫付人必须是该寝室成员');
+    e.statusCode = 400;
+    throw e;
+  }
+
+  if (b.categoryId) {
+    const cat = getDb()
+      .prepare('SELECT id FROM expense_category WHERE id = ? AND dorm_id = ?')
+      .get(b.categoryId, dormId);
+    if (!cat) {
+      const e = new Error('类别不属于该寝室');
+      e.statusCode = 400;
+      throw e;
+    }
   }
 
   const shares = computeShares({ amountCents, mode: splitMode, participants });
@@ -53,7 +93,7 @@ export async function createExpense(req, res) {
       categoryId: b.categoryId || null,
       title: b.title || '未命名支出',
       amountCents,
-      payerMemberId: b.payerMemberId || req.member.id,
+      payerMemberId,
       splitMode,
       occurredOn: b.occurredOn || new Date().toISOString().slice(0, 10),
       note: b.note,
@@ -70,6 +110,8 @@ export async function listExpenses(req, res) {
 }
 
 // GET /api/expenses/:expenseId
+// DEF-03：归属校验由 requireExpenseReader 中间件完成（同寝成员或管理员可读，
+// 跨寝访问 403，已删除账单 404）
 export async function getExpense(req, res) {
   const expense = expenseRepo.byId(req.params.expenseId);
   if (!expense) {
@@ -150,6 +192,16 @@ export async function updateExpense(req, res) {
 
   const shares = computeShares({ amountCents, mode: splitMode, participants });
 
+  // DEF-01：金额 / 参与人 / 分摊方式发生变化时，已结清账单退回待结清，
+  // 避免「金额变了但仍标记已结清」造成账目状态与实际不符。
+  // 参与人按成员集合比较，顺序变化不算改动。
+  const oldMembers = current.shares.map((s) => s.dorm_member_id).sort();
+  const newMembers = participants.map((p) => p.memberId).sort();
+  const membersChanged =
+    oldMembers.length !== newMembers.length || oldMembers.some((id, i) => id !== newMembers[i]);
+  const moneyChanged = amountCents !== current.amount_cents || splitMode !== current.split_mode || membersChanged;
+  const settledReset = moneyChanged && current.settled === 1;
+
   const updated = expenseRepo.updateWithShares({
     id: current.id,
     expense: {
@@ -162,15 +214,49 @@ export async function updateExpense(req, res) {
       note: b.note !== undefined ? b.note : current.note,
     },
     shares: shares.map((s, i) => ({ ...s, weight: participants[i]?.weight ?? 1 })),
+    settled: settledReset ? false : undefined,
   });
 
-  res.json({ expense: updated });
+  res.json({ expense: updated, settledReset });
 }
 
-// DELETE /api/expenses/:expenseId  —— 硬删除，分摊明细随外键级联清除
+// POST /api/expenses/:expenseId/restore —— 撤销软删除（DEF-04）
+export async function restoreExpense(req, res) {
+  const restored = expenseRepo.restore(req.params.expenseId);
+  if (!restored) throw fail(404, '费用不存在或未被删除');
+  res.json({ ok: true, expense: restored });
+}
+
+// PATCH /api/dorms/:dormId/categories/:categoryId —— 类别重命名（DEF-05）
+export async function renameCategory(req, res) {
+  const name = (req.body && req.body.name ? String(req.body.name) : '').trim();
+  if (!name) throw fail(400, '缺少类别名称 name');
+  const result = expenseRepo.renameCategory({
+    dormId: req.params.dormId,
+    categoryId: req.params.categoryId,
+    name,
+  });
+  if (!result) throw fail(404, '类别不存在');
+  if (result.conflict) throw fail(409, '同寝室已存在同名类别');
+  res.json({ category: result });
+}
+
+// DELETE /api/dorms/:dormId/categories/:categoryId —— 类别删除（DEF-05）
+export async function deleteCategory(req, res) {
+  const result = expenseRepo.deleteCategory({
+    dormId: req.params.dormId,
+    categoryId: req.params.categoryId,
+  });
+  if (!result) throw fail(404, '类别不存在');
+  if (result.inUse) throw fail(409, `该类别仍被 ${result.used} 笔账单引用，无法删除`);
+  res.json({ ok: true, category: result });
+}
+
+// DELETE /api/expenses/:expenseId  —— 软删除（DEF-04）：置 deleted_at，
+// 分摊明细保留以便 POST /expenses/:expenseId/restore 撤销
 export async function deleteExpense(req, res) {
   const removed = expenseRepo.remove(req.params.expenseId);
-  if (!removed) throw fail(404, '费用不存在');
+  if (!removed) throw fail(404, '费用不存在或已被删除');
   res.json({ ok: true, expense: removed });
 }
 

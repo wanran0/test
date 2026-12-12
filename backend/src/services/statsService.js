@@ -39,7 +39,8 @@ function consentedRows(month) {
           `SELECT d.id AS dorm_id, d.gender,
                   (SELECT COUNT(*) FROM dorm_member m WHERE m.dorm_id = d.id) AS member_count,
                   (SELECT COALESCE(SUM(e.amount_cents), 0) FROM expense e
-                     WHERE e.dorm_id = d.id AND substr(e.occurred_on,1,7) = ?) AS total_cents
+                     WHERE e.dorm_id = d.id AND e.deleted_at IS NULL
+                       AND substr(e.occurred_on,1,7) = ?) AS total_cents
            FROM dorm d WHERE d.report_consent = 1 ORDER BY d.id`
         )
         .all(month)
@@ -109,7 +110,8 @@ export function benchmark(dormId, month) {
       `SELECT d.id AS dorm_id, d.gender, d.report_consent,
               (SELECT COUNT(*) FROM dorm_member m WHERE m.dorm_id = d.id) AS member_count,
               (SELECT COALESCE(SUM(e.amount_cents), 0) FROM expense e
-                 WHERE e.dorm_id = d.id AND (? IS NULL OR substr(e.occurred_on,1,7) = ?)) AS total_cents
+                 WHERE e.dorm_id = d.id AND e.deleted_at IS NULL
+                   AND (? IS NULL OR substr(e.occurred_on,1,7) = ?)) AS total_cents
        FROM dorm d WHERE d.id = ?`
     )
     .get(month, month, dormId);

@@ -3,7 +3,8 @@ var F = require('../../utils/fmt.js');
 Page({
   data: {
     dorm: null, me: null, isHead: false, members: [], headName: '',
-    code: '', newName: '', rulesText: '', sheet: '', undoId: ''
+    code: '', newName: '', rulesText: '', sheet: '', undoId: '',
+    cats: [], editCatId: '', editCatName: '', catHint: ''
   },
   onShow: function () {
     S.init();
@@ -16,8 +17,12 @@ Page({
     var members = dorm ? S.members(dorm.id).map(function (m) {
       return { id: m.id, name: m.name, hue: m.hue, role: m.role, roleCN: S.roleCN(m.role), isHead: dorm.headId === m.id, isMe: m.id === me.id };
     }) : [];
+    var cats = dorm ? S.cats(dorm.id).map(function (c) {
+      var used = S.allBills().filter(function (b) { return b.dormId === dorm.id && b.categoryId === c.id; }).length;
+      return { id: c.id, name: c.name, hue: c.hue, used: used };
+    }) : [];
     this.setData({
-      me: me, dorm: dorm, isHead: S.isHead(), members: members,
+      me: me, dorm: dorm, isHead: S.isHead(), members: members, cats: cats,
       headName: dorm ? (S.userById(dorm.headId) || {}).name : '',
       rulesText: dorm ? dorm.rules.join('\n') : ''
     });
@@ -45,8 +50,42 @@ Page({
     wx.setClipboardData({ data: this.data.dorm.code, success: function () { wx.showToast({ title: '邀请码已复制', icon: 'success' }); } });
   },
   openRules: function () { this.setData({ sheet: 'rules' }); },
-  closeSheet: function () { this.setData({ sheet: '' }); },
+  closeSheet: function () { this.setData({ sheet: '', editCatId: '', editCatName: '', catHint: '' }); },
   onRules: function (e) { this.setData({ rulesText: e.detail.value }); },
+  // DEF-05：类别重命名（仅寝室长）
+  openCat: function (e) {
+    if (!this.data.isHead) { wx.showToast({ title: '仅寝室长可维护类别', icon: 'none' }); return; }
+    var id = e.currentTarget.dataset.id;
+    var c = S.catById(id);
+    if (!c) return;
+    this.setData({ sheet: 'cat', editCatId: id, editCatName: c.name, catHint: '' });
+  },
+  onCatName: function (e) { this.setData({ editCatName: e.detail.value, catHint: '' }); },
+  saveCat: function () {
+    var res = S.renameCategory(this.data.dorm.id, this.data.editCatId, this.data.editCatName);
+    if (!res.ok) { this.setData({ catHint: res.msg }); return; }
+    wx.showToast({ title: '类别已重命名', icon: 'success' });
+    this.setData({ sheet: '', editCatId: '', editCatName: '', catHint: '' });
+    this.refresh();
+  },
+  // DEF-05：类别删除（仅寝室长；被账单引用时拒绝）
+  delCat: function (e) {
+    var that = this;
+    if (!this.data.isHead) { wx.showToast({ title: '仅寝室长可维护类别', icon: 'none' }); return; }
+    var id = e.currentTarget.dataset.id;
+    var c = S.catById(id);
+    if (!c) return;
+    wx.showModal({
+      title: '删除类别', content: '删除类别「' + c.name + '」？被账单引用的类别不可删除。', confirmColor: '#D9482B',
+      success: function (r) {
+        if (!r.confirm) return;
+        var res = S.deleteCategory(that.data.dorm.id, id);
+        if (!res.ok) { wx.showToast({ title: res.msg, icon: 'none' }); return; }
+        wx.showToast({ title: '类别已删除', icon: 'success' });
+        that.refresh();
+      }
+    });
+  },
   saveRules: function () {
     var rules = this.data.rulesText.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
     S.updateRules(this.data.dorm.id, rules);
