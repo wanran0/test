@@ -1,0 +1,21 @@
+# ── 课程作业类交付文件：默认不入库，作为邮件附件提交 ──
+*.docx
+*.pptx
+*.pdf
+*.xlsx
+*.m4a
+*.rar
+*.gan
+
+# ── 甘特图预览图（邮箱附件用，源文件 .gan 同上）──
+/G18_甘特图_完整.png
+/G18_甘特图_总览.png
+
+# ── 微信开发者工具本地配置（含本机 AppID/编译偏好）──
+project.private.config.json
+
+# ── 依赖与临时产物 ──
+node_modules/
+.DS_Store
+*.log
+.qoder-office-docx-locks/
